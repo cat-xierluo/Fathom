@@ -316,7 +316,13 @@ def cmd_scan(args: argparse.Namespace) -> int:
             _print_round_result(conn, result)
             for warning in result["warnings"]:
                 print(f"提示：{warning}", file=sys.stderr)
-            return 0
+            # A completed coordinator call is not itself a successful scan.
+            # Preserve partial-success compatibility but signal when no scope
+            # succeeded, and retain the existing cancellation exit convention.
+            status = result.get("round_status")
+            if status == "cancelled":
+                return 130
+            return 0 if status in {"full", "partial"} else 1
         sid = result["snapshot_id"]
         snap = conn.execute("SELECT * FROM snapshots WHERE id = ?", (sid,)).fetchone()
         print(
@@ -366,7 +372,7 @@ def _print_round_result(conn, result: dict) -> None:
     capacity = result.get("capacity") or {}
     if capacity.get("status") == "sampled":
         free = capacity.get("free_bytes")
-        free_text = f"{free / 1024**3:.1f} GB" if free else "未知"
+        free_text = f"{free / 1024**3:.1f} GB" if free is not None else "未知"
         print(f"整盘容量：{capacity.get('sampled_at')} 采样，共享剩余 {free_text}")
     else:
         print("整盘容量：本轮未更新（保持上次已知值）")

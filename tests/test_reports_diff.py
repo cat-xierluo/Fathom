@@ -25,7 +25,7 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
-from fathom import api, config, db, reports, scanner
+from fathom import analysis_contract, api, config, db, reports, scanner
 
 MIB_KB = 1024  # 1 MiB = 1024 KiB
 
@@ -695,6 +695,12 @@ class TestFoldingTopn1:
             reports.DirChange("/r/a/deep", 0, 98_000, 98_000),
         ]
         assert [c.path for c in reports.fold_changes(changes, topn=1)] == ["/r/a/deep"]
+        # Identical changes on independent paths must not depend on source order
+        # (otherwise topn changes across API/CLI runs and process hash seeds).
+        equal = [reports.DirChange(f"/r/{name}", 0, 10_000, 10_000)
+                 for name in ("z", "b", "a")]
+        for ordered in (equal, list(reversed(equal))):
+            assert [c.path for c in reports.fold_changes(ordered, topn=2)] == ["/r/a", "/r/b"]
 
     def test_independent_sibling_survives_replacement(self):
         changes = [
@@ -705,7 +711,7 @@ class TestFoldingTopn1:
         out = reports.fold_changes(changes, topn=10)
         assert [c.path for c in out] == ["/r/a", "/r/b"]
 
-    def test_diff_lists_carry_no_net_sum(self):
+    def test_diff_lists_carry_no_net_sum(self, client):
         old = {"/keep": 100 * MIB_KB}
         new = {"/keep": 200 * MIB_KB, "/fresh": 300 * MIB_KB}
         diff = reports.compute_diff(old, new, added_min_kb=100 * MIB_KB)
@@ -716,6 +722,38 @@ class TestFoldingTopn1:
         assert grown[0].path == "/keep"
         assert grown[0].delta_kb == 100 * MIB_KB  # 逐条 delta 保留，不求和
         assert [c.path for c in diff["added"]] == ["/fresh"]
+        # Equal-sized candidates have a deterministic final path tie break in
+        # all four lists, even when topn omits most candidates.
+        old = {f"/{kind}-{i}": size for kind, size in
+               (("grown", 1024), ("shrunk", 204800), ("removed", 204800))
+               for i in reversed(range(12))}
+        new = {f"/{kind}-{i}": size for kind, size in
+               (("grown", 204800), ("shrunk", 1024), ("added", 204800))
+               for i in reversed(range(12))}
+        tied = reports.compute_diff(old, new, topn=2)
+        for key in ("grown", "shrunk", "added", "removed"):
+            assert [c.path for c in tied[key]] == [f"/{key}-0", f"/{key}-1"]
+        fact_diff = analysis_contract.deterministic_diff(
+            old, new, topn=2, min_delta_kb=1024, added_min_kb=100 * MIB_KB,
+        )
+        assert tied == fact_diff
+
+        # Product API consumes the same stable shortlist from stored snapshots.
+        root = "/synthetic/tied"
+        conn = db.connect()
+        try:
+            a = _insert_snapshot(conn, "2026-09-10", root, min_kb=1024,
+                                 entries={root + p: v for p, v in old.items()})
+            b = _insert_snapshot(conn, "2026-09-11", root, min_kb=1024,
+                                 entries={root + p: v for p, v in new.items()})
+        finally:
+            conn.close()
+        response = client.get("/api/diff", params={"a": a, "b": b, "topn": 2})
+        assert response.status_code == 200
+        for key in tied:
+            assert [c["path"] for c in response.json()[key]] == [
+                root + c.path for c in tied[key]
+            ]
 
     def test_report_has_no_net_sum_wording(self):
         conn = db.connect()

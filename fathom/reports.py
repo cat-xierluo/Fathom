@@ -17,6 +17,7 @@ import re
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Mapping
 
 from . import config, notify
 
@@ -259,13 +260,15 @@ def fold_changes(changes: list[DirChange], topn: int = 25) -> list[DirChange]:
 
     必须完整折叠全部候选，后续更精确的子目录才有机会替换先入选的父目录。
     内部路径 trie 用前缀和维护同号后代覆盖量，避免完整结果导致两两扫描；
+    相同绝对变化量按路径字典序打破并列，父路径先于子路径，
+    使普通日报、API 与事实包在不同进程中选择同一组候选。
     ``topn`` 只在折叠完成、稳定排序后限制最终输出。
     """
     if topn <= 0:
         return []
 
     index = _FoldIndex()
-    for c in sorted(changes, key=lambda x: abs(x.delta_kb), reverse=True):
+    for c in sorted(changes, key=lambda x: (-abs(x.delta_kb), x.path)):
         if c.delta_kb == 0:
             continue
         ancestor = index.nearest_ancestor(c.path)
@@ -281,13 +284,13 @@ def fold_changes(changes: list[DirChange], topn: int = 25) -> list[DirChange]:
             if covered == 0 or residual >= max(1024, abs(c.delta_kb) * 0.1):
                 index.add(c)
     return sorted(
-        index.selected.values(), key=lambda x: abs(x.delta_kb), reverse=True
+        index.selected.values(), key=lambda x: (-abs(x.delta_kb), x.path)
     )[:topn]
 
 
 def compute_diff(
-    old: dict[str, int],
-    new: dict[str, int],
+    old: Mapping[str, int],
+    new: Mapping[str, int],
     topn: int = 25,
     min_delta_kb: int = 1024,        # 默认只关心 >= 1MB 的变化
     added_min_kb: int = 100 * 1024,  # 新增目录默认 >= 100MB 才列出
@@ -310,8 +313,8 @@ def compute_diff(
     return {
         "grown": fold_changes(grown, topn),
         "shrunk": fold_changes(shrunk, topn),
-        "added": sorted(added, key=lambda x: x.delta_kb, reverse=True)[:topn],
-        "removed": sorted(removed, key=lambda x: x.delta_kb)[:topn],
+        "added": sorted(added, key=lambda x: (-x.delta_kb, x.path))[:topn],
+        "removed": sorted(removed, key=lambda x: (x.delta_kb, x.path))[:topn],
     }
 
 
@@ -404,8 +407,10 @@ def render_markdown(
         lines.append("| 目录 | 变化 | 之前 | 现在 |")
         lines.append("|------|------|------|------|")
         for c in items:
+            # 单侧记录的 delta_kb 仅作内部排序值，不是可测量增减量。
+            measured_delta = c.delta_kb if c.old_kb is not None and c.new_kb is not None else None
             lines.append(
-                f"| `{c.path}` | {human_kb(c.delta_kb)} | {human_kb(c.old_kb)} | {human_kb(c.new_kb)} |"
+                f"| `{c.path}` | {human_kb(measured_delta)} | {human_kb(c.old_kb)} | {human_kb(c.new_kb)} |"
             )
         lines.append("")
         if note:
@@ -633,8 +638,8 @@ def render_round_markdown(
         total = capacity.get("total_bytes")
         lines.append(f"- 采样时间：{capacity.get('sampled_at')}")
         lines.append(f"- 容量来源：容器级发现（{capacity.get('container_id') or '—'}）")
-        lines.append(f"- 总量：{human_kb(total // 1024) if total else '未知'}")
-        lines.append(f"- 共享剩余：{human_kb(free // 1024) if free else '未知'}")
+        lines.append(f"- 总量：{human_kb(total // 1024) if total is not None else '未知'}")
+        lines.append(f"- 共享剩余：{human_kb(free // 1024) if free is not None else '未知'}")
         lines.append(f"- 样本条数：{capacity.get('samples')}")
     else:
         lines.append("- 本轮未取得新的整盘容量样本；整盘容量保持上次已知值。")

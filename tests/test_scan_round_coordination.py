@@ -850,13 +850,20 @@ class TestRoundReportsAndNotifications:
 
     def test_round_report_lists_per_scope_basis_and_capacity(self, round_env, roots, monkeypatch):
         _failing_roots(monkeypatch, {str(roots["b"])})
+        # A measured zero-free container is full, not missing capacity data.
+        monkeypatch.setattr(
+            scan_coordinator, "read_capacity_readings",
+            lambda: scan_coordinator.capacity_readings_from_discovery(
+                _synthetic_discovery(free_bytes=0)
+            ),
+        )
         _run_id, result = scan_coordinator.run_scan(source="cli", scopes=_specs(roots))
         text = pathlib.Path(result["report"]).read_text(encoding="utf-8")
         assert "各范围" in text
         assert str(roots["a"]) in text and str(roots["b"]) in text
         assert "部分完成" in text
         assert "沿用上次样本" in text
-        assert "采样时间" in text and "共享剩余" in text
+        assert "采样时间" in text and "共享剩余：0.0 KB" in text
 
     def test_round_report_states_capacity_unknown_without_substitute(self, round_env, roots, monkeypatch):
         monkeypatch.setattr(scan_coordinator, "read_capacity_readings", lambda: [])

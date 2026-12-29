@@ -108,11 +108,11 @@ class TestSameRootPair:
             root = "/synthetic/root-a"
             old = _insert_snapshot(
                 conn, "2026-09-10", root, min_kb=1024,
-                entries={f"{root}/x": 5_000},
+                entries={f"{root}/x": 5_000, f"{root}/missing": 2048},
             )
             new = _insert_snapshot(
                 conn, "2026-09-12", root, min_kb=1024,
-                entries={f"{root}/x": 8_000},
+                entries={f"{root}/x": 8_000, f"{root}/first": 204800},
             )
         finally:
             conn.close()
@@ -123,6 +123,11 @@ class TestSameRootPair:
         assert f"#{old} 2026-09-10" in out
         assert f"#{new} 2026-09-12" in out
         assert "- 记录口径：仅入库 ≥1024 KiB 的目录" in out
+        # A single-sided record is not a measured change. Keep its known size
+        # and display the unknown delta as '-', never as a numeric gain/loss.
+        assert f"| `{root}/missing` | - | 2.0 MB | - |" in out
+        assert f"| `{root}/first` | - | - | 200.0 MB |" in out
+        assert f"| `{root}/x` | 2.9 MB | 4.9 MB | 7.8 MB |" in out
         # 不混入其他根：默认只看同数据集前驱，不拿全局最近两条。
         assert "/synthetic/root-b" not in out
 

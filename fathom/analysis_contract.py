@@ -336,34 +336,11 @@ def deterministic_diff(
     min_delta_kb: int,
     added_min_kb: int,
 ) -> dict:
-    """reports.compute_diff 的确定性包装（语义不变，遍历序固定）。
-
-    compute_diff 内部 ``set(old) | set(new)`` 的迭代序随 PYTHONHASHSEED
-    跨进程变化，而 fold_changes 对「同 |delta| 的父子对」是替换还是保留
-    依赖该顺序——直接调用会让事实包跨进程不确定。本包装只把遍历序固定
-    为路径字典序，分类与阈值过滤逻辑、折叠（``reports.fold_changes``）
-    与 added/removed 排序语义均与 reports.compute_diff 完全一致；不修改
-    reports.py 本身。
-    """
-    grown, shrunk, added, removed = [], [], [], []
-    for p in sorted(set(old_map) | set(new_map)):
-        o, n = old_map.get(p), new_map.get(p)
-        if o is None:
-            if (n or 0) >= added_min_kb:
-                added.append(reports.DirChange(p, None, n, n or 0))
-        elif n is None:
-            removed.append(reports.DirChange(p, o, None, -o))
-        else:
-            d = n - o
-            if abs(d) < min_delta_kb:
-                continue
-            (grown if d > 0 else shrunk).append(reports.DirChange(p, o, n, d))
-    return {
-        "grown": reports.fold_changes(grown, topn),
-        "shrunk": reports.fold_changes(shrunk, topn),
-        "added": sorted(added, key=lambda x: x.delta_kb, reverse=True)[:topn],
-        "removed": sorted(removed, key=lambda x: x.delta_kb)[:topn],
-    }
+    """统一使用确定性的 reports 差分，普通报告和事实包共享排序与折叠口径。"""
+    return reports.compute_diff(
+        old_map, new_map, topn=topn,
+        min_delta_kb=min_delta_kb, added_min_kb=added_min_kb,
+    )
 
 
 def _stable_sort_candidates(diff: dict) -> dict[str, list[dict[str, Any]]]:

@@ -318,6 +318,31 @@ class TestReportAndCredentialHygiene:
     def test_valid_date_without_report_404(self, client):
         r = client.get("/api/reports/2026-09-01")
         assert r.status_code == 404
+        assert client.get("/api/reports").json()["reports"] == []
+
+        # Every normal generated archive name must round-trip through list →
+        # detail, including per-scope daily reports and per-round summaries.
+        config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        contents = {
+            "2026-09-01": "# Legacy daily report",
+            "2026-09-02-scope-fixture-a": "# Scope A",
+            "2026-09-02-scope-apfs-volume-ABC.123": "# Scope B",
+            "2026-09-02-scope-": "# Plan without scope label",
+            "2026-09-02-round-10": "# Round summary",
+        }
+        for stem, content in contents.items():
+            (config.REPORTS_DIR / f"{stem}.md").write_text(content, encoding="utf-8")
+        (config.REPORTS_DIR / "notes.md").write_text("ordinary local notes", encoding="utf-8")
+        (config.REPORTS_DIR / "2026-09-03.md").mkdir()
+
+        listed = client.get("/api/reports").json()["reports"]
+        for stem, content in contents.items():
+            response = client.get(f"/api/reports/{stem}")
+            assert response.status_code == 200, stem
+            assert response.json() == {"date": stem, "content": content}
+        assert listed == [{"date": stem, "bytes": len(contents[stem].encode("utf-8"))}
+                          for stem in sorted(contents, reverse=True)]
+        assert client.get("/api/reports/2026-09-04-round-11").status_code == 404
 
     def test_existing_report_served(self, client):
         config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)

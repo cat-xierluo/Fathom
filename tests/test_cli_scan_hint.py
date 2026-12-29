@@ -167,3 +167,34 @@ class TestCmdScanWiring:
         assert out.startswith(f"开始扫描 {config.DEFAULT_ROOT} ……（")
         assert "首次或无实测记录" in out
         assert "本次安全时限 14400 秒" in out
+
+        # Multi-scope scan must return an actual failure to callers when no
+        # member succeeded. Partial rounds still preserve successful samples.
+        outcomes = {}
+        scope_b = config.DEFAULT_ROOT.parent / "scope-b"
+        scope_b.mkdir()
+        for status, label, free in (
+            ("full", "全部范围完成", 0),
+            ("partial", "部分范围完成", None),
+            ("failed", "全部范围失败", 0),
+            ("cancelled", "已取消", None),
+        ):
+            result = {
+                "round_id": 1, "round_status": status, "scopes": 2,
+                "members": [], "warnings": [], "pruned": 0,
+                "capacity": {"status": "sampled", "free_bytes": free,
+                             "sampled_at": "2026-01-01T00:00:00"},
+            }
+            monkeypatch.setattr(cli.scan_coordinator, "run_scan",
+                                lambda **kwargs: (1, result))
+            rc = cli.main(["scan", "--scope", str(config.DEFAULT_ROOT),
+                           "--scope", str(scope_b)])
+            out = capsys.readouterr().out
+            assert label in out
+            outcomes[status] = (rc, "共享剩余 0.0 GB" in out, "共享剩余 未知" in out)
+        assert outcomes == {
+            "full": (0, True, False),
+            "partial": (0, False, True),
+            "failed": (1, True, False),
+            "cancelled": (130, False, True),
+        }

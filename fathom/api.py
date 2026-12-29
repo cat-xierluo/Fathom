@@ -2305,25 +2305,44 @@ def _browse_crumbs(root_path: str, target: str) -> list[dict]:
     return crumbs
 
 
+# Keep the archive list and detail endpoint on the same filename contract:
+# legacy day, per-scope report (scope_report_suffix normalizes to ASCII), or
+# round summary. The ``scope-`` form can occur for a plan without a scope ID.
+_REPORT_STEM = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-scope-[0-9A-Za-z._-]*|-round-[0-9]+)?"
+)
+
+
 @app.get("/api/reports")
 def api_reports():
-    """历史日报档案列表（reports/*.md，新在前）。"""
+    """历史日报档案列表（只列可打开的日报/轮次 Markdown 文件，新日期在前）。"""
     out = []
     if config.REPORTS_DIR.exists():
         for f in sorted(config.REPORTS_DIR.glob("*.md"), reverse=True):
-            out.append({"date": f.stem, "bytes": f.stat().st_size})
+            if not _REPORT_STEM.fullmatch(f.stem) or f.is_symlink() or not f.is_file():
+                continue
+            try:
+                out.append({"date": f.stem, "bytes": f.stat().st_size})
+            except FileNotFoundError:
+                # Retention cleanup may remove a report while listing.
+                continue
     return {"reports": out}
 
 
 @app.get("/api/reports/{date}")
 def api_report(date: str):
-    # 完整 YYYY-MM-DD 格式校验：日期是唯一进入文件名的用户输入片段
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
-        raise HTTPException(400, "日期格式应为 YYYY-MM-DD")
+    # ``date`` remains the archive ID field for compatibility with existing UI.
+    if not _REPORT_STEM.fullmatch(date):
+        raise HTTPException(400, "日报标识应为 YYYY-MM-DD、范围日报或轮次汇总")
     path = config.REPORTS_DIR / f"{date}.md"
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         raise HTTPException(404, f"{date} 无日报")
-    return {"date": date, "content": path.read_text(encoding="utf-8")}
+    try:
+        content = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, IsADirectoryError):
+        # A report may disappear between listing and opening.
+        raise HTTPException(404, f"{date} 无日报")
+    return {"date": date, "content": content}
 
 
 @app.post("/api/reveal")

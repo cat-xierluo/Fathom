@@ -21,6 +21,7 @@ worktree evidence/progress.md。
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
 import json
 import sqlite3
 import threading
@@ -1328,7 +1329,9 @@ class TestLifecycle:
     def test_finish_never_rewrites_terminal_row(self, isolated):
         """终态单写守卫直接单测：迟到 _finish 不得改写已终态行（方案 §5
         「终态只写一次、迟到回调不得复活」的守卫本体锁定）。"""
-        self._insert_run("job-guard", "succeeded", "2026-09-28T00:00:00")
+        # Use a fresh terminal row: _finish performs real retention maintenance.
+        self._insert_run("job-guard", "succeeded",
+                         dt.datetime.now().isoformat(timespec="seconds"))
         before = tuple(run_row("job-guard"))
         manager = make_manager()
         rec = am.JobRecord(job_id="job-guard", preview=None,
@@ -1363,13 +1366,16 @@ class TestLifecycle:
         for i in range(105):
             self._insert_run(f"job-cap-{i:03d}", "succeeded",
                              f"2026-09-28T00:{i // 60:02d}:{i % 60:02d}")
-        removed = manager.prune_history()
+        # Freeze the explicit retention clock after the newest seeded row,
+        # isolating the count limit from the independent age limit.
+        removed = manager.prune_history(now=dt.datetime(2026, 9, 28, 2))
         conn = db.connect()
         try:
-            n = conn.execute("SELECT COUNT(*) c FROM analysis_runs").fetchone()["c"]
+            ids = {r["job_id"] for r in conn.execute("SELECT job_id FROM analysis_runs")}
         finally:
             conn.close()
-        assert n == am.ANALYSIS_RETENTION_MAX_ROWS
+        assert len(ids) == am.ANALYSIS_RETENTION_MAX_ROWS
+        assert ids == {f"job-cap-{i:03d}" for i in range(5, 105)}
         assert removed == 5
 
     def test_retention_never_prunes_inflight(self, isolated):

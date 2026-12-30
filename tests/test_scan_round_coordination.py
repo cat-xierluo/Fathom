@@ -453,6 +453,10 @@ class TestPartialSuccess:
         self, round_env, roots, monkeypatch
     ):
         """任务卡反例：A 成功 B 失败 → B 旧数据不覆盖、时间不冒充当前。"""
+        # Yesterday must remain within the real snapshot retention window.
+        yesterday_at = dt.datetime.combine(
+            dt.date.today() - dt.timedelta(days=1), dt.time(10),
+        ).isoformat(timespec="seconds")
         conn = db.connect()
         try:
             # 先给 B 种一份**昨天**的样本（昨天时间必须保持）。
@@ -470,7 +474,7 @@ class TestPartialSuccess:
                 "vanished_count, exclude_names, confirmed_missing_count, "
                 "path_unverified_count, plan_id, round_id, metric_version) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                ("2026-09-01T10:00:00", str(roots["b"]), 2, 0, 0.5, 4096, 1,
+                (yesterday_at, str(roots["b"]), 2, 0, 0.5, 4096, 1,
                  "full", 0, "", 0, 0, plan_b, None,
                  scan_coordinator.METRIC_VERSION),
             )
@@ -487,11 +491,11 @@ class TestPartialSuccess:
             # A：有自己的新快照（今天的）。
             rows_a = _snapshots_of(conn, str(roots["a"]))
             assert len(rows_a) == 1
-            assert rows_a[0]["created_at"][:10] != "2026-09-01"
+            assert rows_a[0]["created_at"][:10] != yesterday_at[:10]
             # B：旧样本仍在，且**时间仍是昨天**（没有被冒充成当前）。
             rows_b = _snapshots_of(conn, str(roots["b"]))
             assert len(rows_b) == 1
-            assert rows_b[0]["created_at"] == "2026-09-01T10:00:00"
+            assert rows_b[0]["created_at"] == yesterday_at
             # 失败成员不挂快照引用。
             members = _members(conn, result["round_id"])
             assert members[0]["status"] == "done"

@@ -46,6 +46,11 @@ def _isolated_runtime(tmp_path, monkeypatch):
         def today(cls):
             return cls(FROZEN_TODAY.year, FROZEN_TODAY.month, FROZEN_TODAY.day)
     monkeypatch.setattr(reports, "dt", SimpleNamespace(date=FixedDate, timedelta=dt.timedelta))
+    # The same retention phase also prunes SQLite snapshots. Keep its calendar
+    # consistent with the frozen snapshot and report/log fixtures.
+    monkeypatch.setattr(scanner, "dt", SimpleNamespace(
+        date=FixedDate, datetime=dt.datetime, timedelta=dt.timedelta,
+    ))
 
 
 def _touch(path: Path, content: str = "synthetic") -> None:
